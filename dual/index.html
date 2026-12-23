@@ -34,9 +34,24 @@ button:disabled{opacity:.45}
 #clip{position:absolute;inset:0;overflow:hidden}
 #clip canvas{position:absolute}
 #main{left:0;top:0;width:100%;height:100%}
-#self{left:0;top:0;transform-origin:50% 50%;box-shadow:0 2px 14px #0007;cursor:move}
-#grip{position:absolute;width:48px;height:48px;margin:-24px 0 0 -24px;display:grid;place-items:center;cursor:grab;touch-action:none}
-#grip svg{width:32px;height:32px;padding:6px;border-radius:50%;background:#ffd60a}
+#clip canvas.item{left:0;top:0;transform-origin:50% 50%;cursor:move}
+#self{box-shadow:0 2px 14px #0007}
+.ctl{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;padding:5px;transition:opacity .15s;z-index:2}
+.ctl svg,#tray .x svg{display:block;width:34px;height:34px;padding:7px;border-radius:50%;background:#ffd60a;box-shadow:0 1px 5px #0008;fill:none;stroke:#000;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.moving .ctl{opacity:0;pointer-events:none}
+#restore{left:38px;top:38px}
+#tray{height:124px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px}
+#tray .x{flex:none;width:44px;height:44px;padding:5px}
+#opts{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.row::-webkit-scrollbar{display:none}
+.row button{flex:none;min-width:48px;height:48px;border-radius:14px;display:grid;place-items:center;border:2px solid transparent}
+.row button[aria-pressed=true]{border-color:#ffd60a}
+.row .txt{background:#2c2c2e;padding:0 16px;font-size:16px}
+.row i{display:block;width:32px;height:32px;border-radius:50%;box-shadow:inset 0 0 0 1px #fff6}
+.row .shape{flex:1;height:76px;background:#2c2c2e;font-size:14px;align-content:center;gap:5px}
+.row .shape i{width:28px;height:28px;background:#fff;box-shadow:none}
+.row .em{font-size:30px;line-height:1}
 #edit{position:absolute;inset:0;touch-action:none}
 #toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#ffffffee;color:#000;padding:10px 20px;border-radius:22px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:88vw;text-align:center}
 #toast.on{opacity:1}
@@ -51,10 +66,14 @@ button:disabled{opacity:.45}
     <video id="front" class="off" playsinline muted autoplay></video>
     <div id="edit" hidden>
       <div id="stage">
-        <div id="clip"><canvas id="main"></canvas><canvas id="self"></canvas></div>
-        <div id="grip" aria-label="שינוי גודל וזווית"><svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7"/></svg></div>
+        <div id="clip"><canvas id="main"></canvas><canvas id="self" class="item"></canvas></div>
+        <button class="ctl" id="cX" aria-label="הסרה"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+        <button class="ctl" id="cFrame" aria-label="מסגרת וצבע"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="8" y="8" width="8" height="8"/></svg></button>
+        <button class="ctl" id="cEmoji" aria-label="הוספת אימוג׳י"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M8 14.5c2 2.6 6 2.6 8 0M9 9v.2M15 9v.2"/></svg></button>
+        <button class="ctl" id="cShape" aria-label="צורה"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="6.5"/><path d="M18 10h3.5v11.5H10V18"/></svg></button>
       </div>
     </div>
+    <button class="ctl" id="restore" aria-label="החזרת הסלפי" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4.5"/><path d="M3.5 21c1-5 4-7 8.5-7s7.5 2 8.5 7"/></svg></button>
     <div id="flash"></div>
     <div id="msg" hidden><p id="msgText"></p><button class="pill" id="retry">נסה שוב</button></div>
   </div>
@@ -64,6 +83,7 @@ button:disabled{opacity:.45}
     <button id="share" class="pill alt" hidden>שיתוף</button>
     <button id="save" class="pill" hidden>שמירה</button>
   </div>
+  <div id="tray" hidden><div id="opts"></div><button class="x" id="trayX" aria-label="סגירה"><svg viewBox="0 0 24 24"><path d="M5 12.5l5 5L19.5 7"/></svg></button></div>
 </div>
 <div id="toast" role="status"></div>
 
@@ -111,6 +131,7 @@ const camId = v => v.srcObject.getVideoTracks()[0].getSettings().deviceId;
 async function startCamera() {
   const me = ++run;
   mode = 'camera'; dual = false;
+  closeTray(); $('restore').hidden = true;
   $('msg').hidden = true; $('edit').hidden = true; $('frozen').hidden = true;
   back.hidden = false; front.classList.add('off');
   for (const id of ['again', 'share', 'save']) $(id).hidden = true;
@@ -194,21 +215,40 @@ $('shot').onclick = async () => {
   } catch (e) { if (me === run) fail(e); }
 };
 
-/* ---------- עריכת הסלפי ---------- */
-// x,y: מרכז הסלפי ביחס לתמונה. s: גודל ביחס לצלע הקצרה. a: זווית ברדיאנים
-const st = { x: 0, y: 0, s: .34, a: 0 };
-let W = 0, H = 0, corner = 0, free = 0;   // free: הזווית לפני הצמדה לישר
-const BORDER = .025, RADIUS = .07;
+/* ---------- עריכה: סלפי ואימוג'ים ---------- */
+// פריט: x,y מרכז ביחס לתמונה. s גודל ביחס לצלע הקצרה. a זווית. free הזווית לפני הצמדה לישר
+const selfie = { el: selfC, x: 0, y: 0, s: .34, a: 0, free: 0, min: .12 };
+let items = [], active = null, W = 0, H = 0;
+const edit = $('edit'), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+// עיצוב הסלפי, נשמר לפעם הבאה
+const FRAMES = [['ללא', 0], ['דקה', .025], ['עבה', .06]];
+const COLORS = [['לבן', '#ffffff'], ['שחור', '#000000'], ['צהוב', '#ffd60a'], ['כתום', '#ff9500'], ['אדום', '#ff3b30'], ['ורוד', '#ff5fa2'], ['סגול', '#af52de'], ['כחול', '#0a84ff'], ['ירוק', '#34c759']];
+const SHAPES = [['ריבוע', 0], ['פינות עגולות', .16], ['עיגול', .5]];
+const EMOJI = [...'😀😂🤣😍🥰😎🤩🥳😜🤪😇🤔😱😴🥶🤯😈👻👽🤖🐙🐯🐵🐼❤️🔥⭐✨💥💯🎉🎂👑🕶🎩👍👏🙏💪✌🥋🏆⚡🌈☀🌸🍀🍕🍣🍺🌊⛰✈🗻'].filter(c => c !== '\ufe0f').map(c => '❤🕶✌☀⛰✈'.includes(c) ? c + '\ufe0f' : c);
+const look = { frame: 1, color: 0, shape: 1 };
+try {
+  const o = JSON.parse(localStorage.getItem('dualcam-look')) || {};
+  for (const [k, list] of [['frame', FRAMES], ['color', COLORS], ['shape', SHAPES]]) if (list[o[k]]) look[k] = o[k];
+} catch {}
+function setLook(k, v) {
+  look[k] = v;
+  if (k === 'color' && !look.frame) look.frame = 1;   // בחירת צבע מדליקה מסגרת
+  try { localStorage.setItem('dualcam-look', JSON.stringify(look)); } catch {}
+  render();
+}
 
 function startEdit() {
   mode = 'edit';
   back.hidden = true; $('frozen').hidden = true; front.classList.add('off');
-  $('edit').hidden = false; $('shot').hidden = true;
+  edit.hidden = false; $('shot').hidden = true;
   for (const id of ['again', 'save']) $(id).hidden = false;
   $('share').hidden = !navigator.canShare;
+  items.forEach(i => { if (i !== selfie) i.el.remove(); });
   const m = Math.min(mainC.width, mainC.height);
-  st.s = .34; st.a = free = 0;
-  st.x = (st.s / 2 + .05) * m / mainC.width; st.y = (st.s / 2 + .05) * m / mainC.height;
+  Object.assign(selfie, { s: .34, a: 0, free: 0 });
+  selfie.x = (selfie.s / 2 + .05) * m / mainC.width; selfie.y = (selfie.s / 2 + .05) * m / mainC.height;
+  items = [selfie]; active = selfie; pts.clear(); edit.classList.remove('moving');
   layout();
 }
 function layout() {
@@ -216,69 +256,148 @@ function layout() {
   const v = $('view'), k = Math.min(v.clientWidth / mainC.width, v.clientHeight / mainC.height);
   W = mainC.width * k; H = mainC.height * k;
   Object.assign($('stage').style, { width: W + 'px', height: H + 'px', left: (v.clientWidth - W) / 2 + 'px', top: (v.clientHeight - H) / 2 + 'px' });
-  pickCorner(); render();
-}
-const px = () => st.s * Math.min(W, H);
-const cornerAt = i => {
-  const r = px() / Math.SQRT2, t = st.a + Math.PI / 4 + i * Math.PI / 2;
-  return [st.x * W + r * Math.cos(t), st.y * H + r * Math.sin(t)];
-};
-// הידית יושבת בפינה הקרובה למרכז התמונה, כדי שלא תברח מהמסך
-function pickCorner() {
-  let best = Infinity;
-  for (let i = 0; i < 4; i++) { const [x, y] = cornerAt(i), d = Math.hypot(x - W / 2, y - H / 2); if (d < best - .5) { best = d; corner = i; } }
+  render();
 }
 function render() {
-  const p = px();
-  Object.assign(selfC.style, { width: p + 'px', height: p + 'px', border: p * BORDER + 'px solid #fff', borderRadius: p * RADIUS + 'px',
-    transform: `translate(${st.x * W - p / 2}px,${st.y * H - p / 2}px) rotate(${st.a}rad)` });
-  const [x, y] = cornerAt(corner);
-  $('grip').style.left = x + 'px'; $('grip').style.top = y + 'px';
+  const m = Math.min(W, H);
+  selfC.hidden = !items.includes(selfie);
+  $('restore').hidden = mode !== 'edit' || !selfC.hidden;
+  for (const i of items) {
+    const p = i.s * m;
+    Object.assign(i.el.style, { width: p + 'px', height: p + 'px', transform: `translate(${i.x * W - p / 2}px,${i.y * H - p / 2}px) rotate(${i.a}rad)` });
+    if (i === selfie) Object.assign(selfC.style, { border: `${p * FRAMES[look.frame][1]}px solid ${COLORS[look.color][1]}`, borderRadius: p * SHAPES[look.shape][1] + 'px' });
+  }
+  placeControls(m);
 }
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-function setSize(s) { st.s = clamp(s, .12, 1); }
-function setAngle(a) {
-  free = Math.atan2(Math.sin(a), Math.cos(a));
-  st.a = Math.abs(free) < .06 ? 0 : free;
+// פונקציה לכל פינה. הקבוצה זזה יחד כדי שאף כפתור לא ייצא מהמסך
+function placeControls(m) {
+  const set = !active ? [] : active === selfie ? ['cX', 'cFrame', 'cEmoji', 'cShape'] : ['cX', null, 'cEmoji', null];
+  for (const id of ['cX', 'cFrame', 'cEmoji', 'cShape']) $(id).hidden = !set.includes(id);
+  if (!active) return;
+  const v = $('view'), ox = (v.clientWidth - W) / 2, oy = (v.clientHeight - H) / 2, pad = 22;
+  const r = Math.max(active.s * m / Math.SQRT2, 38);
+  const off = set.map((_, i) => { const t = active.a - Math.PI * 3 / 4 + i * Math.PI / 2; return [r * Math.cos(t), r * Math.sin(t)]; });
+  const fit = (c, axis, lo, hi) => {
+    const e = Math.max(...off.map(o => Math.abs(o[axis]))) + pad;
+    return hi - lo > 2 * e ? clamp(c, lo + e, hi - e) : c;
+  };
+  const cx = fit(active.x * W, 0, -ox, W + ox), cy = fit(active.y * H, 1, -oy, H + oy);
+  set.forEach((id, i) => {
+    if (!id) return;
+    $(id).style.left = clamp(cx + off[i][0], -ox + pad, W + ox - pad) + 'px';
+    $(id).style.top = clamp(cy + off[i][1], -oy + pad, H + oy - pad) + 'px';
+  });
 }
-function move(dx, dy) { st.x = clamp(st.x + dx / W, 0, 1); st.y = clamp(st.y + dy / H, 0, 1); }
+function setAngle(i, a) {
+  i.free = Math.atan2(Math.sin(a), Math.cos(a));
+  i.a = Math.abs(i.free) < .06 ? 0 : i.free;
+}
+function move(i, dx, dy) { i.x = clamp(i.x + dx / W, 0, 1); i.y = clamp(i.y + dy / H, 0, 1); }
 
-const pts = new Map(); let grip = null;
+function addEmoji(ch) {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = c.height = 512; c.className = 'item';
+  g.font = '400px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+  const b = g.measureText(ch), w = b.actualBoundingBoxLeft + b.actualBoundingBoxRight, h = b.actualBoundingBoxAscent + b.actualBoundingBoxDescent;
+  const k = Math.min(1, 500 / Math.max(w, h));
+  g.translate(256, 256); g.scale(k, k);
+  g.fillText(ch, b.actualBoundingBoxLeft - w / 2, b.actualBoundingBoxAscent - h / 2);
+  $('clip').append(c);
+  // נוחת על שפת הסלפי, וכל אימוג'י נוסף מעט ליד הקודם
+  const n = items.filter(i => i !== selfie).length, m = Math.min(W, H), d = selfie.s * m / 2;
+  const item = { el: c, x: 0, y: 0, s: .16, a: 0, free: 0, min: .05 };
+  item.x = clamp((selfie.x * W + d + (n % 4) * m * .09) / W, .08, .92);
+  item.y = clamp((selfie.y * H + d + (n % 3) * m * .07) / H, .08, .92);
+  items.push(item); active = item; render();
+}
+
+/* מגש בחירה: מחליף את הסרגל התחתון, כך שהתמונה נשארת גלויה */
+function closeTray() { $('tray').hidden = true; $('bar').hidden = false; }
+function button(cls, label, pressed, onclick) {
+  const b = document.createElement('button');
+  b.className = cls; b.setAttribute('aria-label', label);
+  if (pressed !== null) b.setAttribute('aria-pressed', pressed);
+  b.onclick = onclick; return b;
+}
+function openTray(kind) {
+  const row = (list) => { const d = document.createElement('div'); d.className = 'row'; d.append(...list); return d; };
+  const pick = (k, v) => () => { const x = [...$('opts').children].map(c => c.scrollLeft); setLook(k, v); openTray(kind); [...$('opts').children].forEach((c, i) => c.scrollLeft = x[i]); };
+  let rows;
+  if (kind === 'frame') rows = [
+    row(FRAMES.map(([t], i) => { const b = button('txt', 'מסגרת ' + t, look.frame === i, pick('frame', i)); b.textContent = t; return b; })),
+    row(COLORS.map(([t, c], i) => { const b = button('', t, look.color === i, pick('color', i)), d = document.createElement('i'); d.style.background = c; b.append(d); return b; }))];
+  if (kind === 'shape') rows = [row(SHAPES.map(([t, q], i) => { const b = button('shape', t, look.shape === i, pick('shape', i)), d = document.createElement('i'); d.style.borderRadius = q * 100 + '%'; b.append(d, t); return b; }))];
+  if (kind === 'emoji') {
+    const all = EMOJI.map(ch => { const b = button('em', ch, null, () => addEmoji(ch)); b.textContent = ch; return b; }), half = Math.ceil(all.length / 2);
+    rows = [row(all.slice(0, half)), row(all.slice(half))];
+  }
+  $('opts').replaceChildren(...rows);
+  $('tray').hidden = false; $('bar').hidden = true;
+}
+$('trayX').onclick = closeTray;
+$('cFrame').onclick = () => openTray('frame');
+$('cShape').onclick = () => openTray('shape');
+$('cEmoji').onclick = () => openTray('emoji');
+$('cX').onclick = () => {
+  items = items.filter(i => i !== active);
+  if (active !== selfie) active.el.remove();
+  active = active !== selfie && items.includes(selfie) ? selfie : null;
+  closeTray(); render();
+};
+$('restore').onclick = () => { items.unshift(selfie); active = selfie; render(); };
+
+/* מגע: אצבע גוררת, שתי אצבעות משנות גודל וזווית, נגיעה ברקע מנקה סימון */
+const pts = new Map(); let tap = false;
 const local = e => { const r = $('stage').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-const polar = ([x, y]) => { const dx = x - st.x * W, dy = y - st.y * H; return [Math.hypot(dx, dy) || 1, Math.atan2(dy, dx)]; };
-const edit = $('edit');
 edit.addEventListener('pointerdown', e => {
+  if (e.target.closest('.ctl')) return;
   e.preventDefault();
   if (pts.size >= 2) return;
   try { edit.setPointerCapture(e.pointerId); } catch {}
-  const p = local(e);
-  pts.set(e.pointerId, { p, on: e.target === selfC });
-  grip = null;
-  if (pts.size === 1 && $('grip').contains(e.target)) { const [d, t] = polar(p); grip = { d, t, s: st.s, a: st.a }; }
+  const hit = items.find(i => i.el === e.target);
+  if (!pts.size) {
+    tap = !hit;
+    if (hit && hit !== active) { if (hit !== selfie) closeTray(); active = hit; render(); }
+  } else {
+    tap = false;
+    if (!active) { active = hit || items[0] || null; render(); }
+  }
+  pts.set(e.pointerId, { p: local(e), start: local(e), on: !!hit });
 });
 edit.addEventListener('pointermove', e => {
   const q = pts.get(e.pointerId); if (!q) return;
   const old = q.p, now = local(e);
+  if (Math.hypot(now[0] - q.start[0], now[1] - q.start[1]) > 8) tap = false;
+  q.p = now;
+  if (!active) return;
   if (pts.size === 2) {
     const o = [...pts].find(([id]) => id !== e.pointerId)[1].p;
     const v0 = [old[0] - o[0], old[1] - o[1]], v1 = [now[0] - o[0], now[1] - o[1]];
-    setSize(st.s * (Math.hypot(...v1) || 1) / (Math.hypot(...v0) || 1));
-    setAngle(free + Math.atan2(v1[1], v1[0]) - Math.atan2(v0[1], v0[0]));
-    move((now[0] - old[0]) / 2, (now[1] - old[1]) / 2);
-  } else if (grip) {
-    const [d, t] = polar(now);
-    setSize(grip.s * d / grip.d); setAngle(grip.a + t - grip.t);
-  } else if (q.on) move(now[0] - old[0], now[1] - old[1]);
-  q.p = now; render();
+    active.s = clamp(active.s * (Math.hypot(...v1) || 1) / (Math.hypot(...v0) || 1), active.min, 1);
+    setAngle(active, active.free + Math.atan2(v1[1], v1[0]) - Math.atan2(v0[1], v0[0]));
+    move(active, (now[0] - old[0]) / 2, (now[1] - old[1]) / 2);
+  } else if (q.on) move(active, now[0] - old[0], now[1] - old[1]);
+  else return;
+  edit.classList.add('moving'); render();
 });
 const up = e => {
   if (!pts.delete(e.pointerId)) return;
-  grip = null; free = st.a;
+  if (active) active.free = active.a;
   pts.forEach(q => q.on = true);        // אחרי צביטה, האצבע שנשארה ממשיכה לגרור
-  if (!pts.size) { pickCorner(); render(); }
+  if (pts.size) return;
+  edit.classList.remove('moving');
+  if (tap && e.type === 'pointerup') { if (!$('tray').hidden) closeTray(); else { active = null; render(); } }
 };
 edit.addEventListener('pointerup', up);
 edit.addEventListener('pointercancel', up);
+// במחשב: גלגלת לגודל, Shift וגלגלת לזווית
+edit.addEventListener('wheel', e => {
+  if (!active) return; e.preventDefault();
+  const d = e.deltaY || e.deltaX;
+  if (e.shiftKey) { setAngle(active, active.free + d * .002); }
+  else active.s = clamp(active.s * Math.exp(-d * .001), active.min, 1);
+  render();
+}, { passive: false });
 new ResizeObserver(layout).observe($('view'));
 
 /* ---------- שמירה ---------- */
@@ -286,16 +405,24 @@ function compose() {
   const c = document.createElement('canvas'), g = c.getContext('2d');
   c.width = mainC.width; c.height = mainC.height;
   g.drawImage(mainC, 0, 0);
-  const p = st.s * Math.min(c.width, c.height), b = p * BORDER, r = p * RADIUS;
-  const box = (d, r) => {
-    const o = p / 2 - d; g.beginPath(); g.moveTo(-o + r, -o);
-    g.arcTo(o, -o, o, o, r); g.arcTo(o, o, -o, o, r); g.arcTo(-o, o, -o, -o, r); g.arcTo(-o, -o, o, -o, r); g.closePath();
-  };
-  g.translate(st.x * c.width, st.y * c.height); g.rotate(st.a);
+  const m = Math.min(c.width, c.height);
   g.imageSmoothingQuality = 'high';
-  g.save(); g.shadowColor = '#0007'; g.shadowBlur = p * .1; g.fillStyle = '#fff'; box(0, r); g.fill(); g.restore();
-  box(b, Math.max(0, r - b)); g.clip();
-  g.drawImage(selfC, -p / 2 + b, -p / 2 + b, p - 2 * b, p - 2 * b);
+  for (const i of items) {
+    const p = i.s * m;
+    g.save(); g.translate(i.x * c.width, i.y * c.height); g.rotate(i.a);
+    if (i !== selfie) g.drawImage(i.el, -p / 2, -p / 2, p, p);
+    else {
+      const b = p * FRAMES[look.frame][1], r = p * SHAPES[look.shape][1];
+      const box = (d, r) => {
+        const o = p / 2 - d; g.beginPath(); g.moveTo(-o + r, -o);
+        g.arcTo(o, -o, o, o, r); g.arcTo(o, o, -o, o, r); g.arcTo(-o, o, -o, -o, r); g.arcTo(-o, -o, o, -o, r); g.closePath();
+      };
+      g.save(); g.shadowColor = '#0007'; g.shadowBlur = p * .1; g.fillStyle = COLORS[look.color][1]; box(b ? 0 : 1, Math.max(0, b ? r : r - 1)); g.fill(); g.restore();
+      box(b, Math.max(0, r - b)); g.clip();
+      g.drawImage(selfC, -p / 2 + b, -p / 2 + b, p - 2 * b, p - 2 * b);
+    }
+    g.restore();
+  }
   return new Promise((ok, no) => c.toBlob(x => x ? ok(x) : no(new Error('blob')), 'image/jpeg', .93));
 }
 async function makeFile() {
