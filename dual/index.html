@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>מצלמה כפולה</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none;background:#000;color:#fff;font:17px/1.4 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid #ffd60a;outline-offset:3px}
+button:disabled{opacity:.45}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#view{position:relative;flex:1;min-height:0;direction:ltr}
+#back,#frozen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#front{position:absolute;left:16px;top:16px;width:30%;max-width:180px;aspect-ratio:1;object-fit:cover;transform:scaleX(-1);border:3px solid #fff;border-radius:12px;background:#222}
+#front.off{opacity:0;pointer-events:none}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+#flash.on{animation:f .3s ease-out}
+@keyframes f{from{opacity:.9}to{opacity:0}}
+#msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:32px;text-align:center;direction:rtl;background:#000}
+#msg p{max-width:22em}
+.pill{min-height:48px;padding:0 24px;border-radius:24px;background:#fff;color:#000;font-weight:600}
+.pill.alt{background:#2c2c2e;color:#fff}
+#bar{height:124px;flex:none;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 16px}
+#shot{width:78px;height:78px;border-radius:50%;background:#fff;border:5px solid #000;box-shadow:0 0 0 4px #fff}
+#shot:active{transform:scale(.93)}
+#stage{position:absolute;touch-action:none}
+#clip{position:absolute;inset:0;overflow:hidden}
+#clip canvas{position:absolute}
+#main{left:0;top:0;width:100%;height:100%}
+#self{left:0;top:0;transform-origin:50% 50%;box-shadow:0 2px 14px #0007;cursor:move}
+#grip{position:absolute;width:48px;height:48px;margin:-24px 0 0 -24px;display:grid;place-items:center;cursor:grab;touch-action:none}
+#grip svg{width:32px;height:32px;padding:6px;border-radius:50%;background:#ffd60a}
+#edit{position:absolute;inset:0;touch-action:none}
+#toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#ffffffee;color:#000;padding:10px 20px;border-radius:22px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:88vw;text-align:center}
+#toast.on{opacity:1}
+@media(prefers-reduced-motion:reduce){#flash.on{animation:none}#toast{transition:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="view">
+    <video id="back" playsinline muted autoplay></video>
+    <canvas id="frozen" hidden></canvas>
+    <video id="front" class="off" playsinline muted autoplay></video>
+    <div id="edit" hidden>
+      <div id="stage">
+        <div id="clip"><canvas id="main"></canvas><canvas id="self"></canvas></div>
+        <div id="grip" aria-label="שינוי גודל וזווית"><svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7"/></svg></div>
+      </div>
+    </div>
+    <div id="flash"></div>
+    <div id="msg" hidden><p id="msgText"></p><button class="pill" id="retry">נסה שוב</button></div>
+  </div>
+  <div id="bar">
+    <button id="shot" aria-label="צילום" disabled></button>
+    <button id="again" class="pill alt" hidden>צילום חדש</button>
+    <button id="share" class="pill alt" hidden>שיתוף</button>
+    <button id="save" class="pill" hidden>שמירה</button>
+  </div>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const back = $('back'), front = $('front'), mainC = $('main'), selfC = $('self');
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/* ---------- מצלמות ---------- */
+let mode = 'camera';      // camera | busy | edit
+let dual = false;         // האם שתי המצלמות פתוחות יחד
+let run = 0;              // מבטל פתיחות ישנות
+const DUAL_KEY = 'dualcam-support';
+const recall = () => { try { return localStorage.getItem(DUAL_KEY); } catch { return null; } };
+const remember = v => { try { localStorage.setItem(DUAL_KEY, v); } catch {} };
+
+function stop(video) {
+  if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+  video.srcObject = null;
+}
+async function open(video, facing) {
+  const size = facing === 'user' ? { width: { ideal: 1280 }, height: { ideal: 960 } }
+                                 : { width: { ideal: 2560 }, height: { ideal: 1440 } };
+  const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, ...size } });
+  video.srcObject = s;
+  await video.play().catch(() => {});
+  for (let i = 0; i < 80 && !(video.videoWidth && video.readyState >= 2); i++) await sleep(50);
+  if (!video.videoWidth) { stop(video); throw new Error('no-frames'); }
+}
+// סופר פריימים אמיתיים, כדי לזהות מצלמה שקפאה כשנפתחה השנייה
+async function isAlive(video, ms) {
+  const track = video.srcObject && video.srcObject.getVideoTracks()[0];
+  if (!track || track.readyState !== 'live' || track.muted) return false;
+  if (!video.requestVideoFrameCallback) return false;
+  let n = 0, on = true;
+  const tick = () => { n++; if (on) video.requestVideoFrameCallback(tick); };
+  video.requestVideoFrameCallback(tick);
+  await sleep(ms); on = false;
+  return n >= 4 && track.readyState === 'live' && !track.muted;
+}
+const camId = v => v.srcObject.getVideoTracks()[0].getSettings().deviceId;
+
+async function startCamera() {
+  const me = ++run;
+  mode = 'camera'; dual = false;
+  $('msg').hidden = true; $('edit').hidden = true; $('frozen').hidden = true;
+  back.hidden = false; front.classList.add('off');
+  for (const id of ['again', 'share', 'save']) $(id).hidden = true;
+  $('shot').hidden = false; $('shot').disabled = true;
+  stop(back); stop(front);
+  try {
+    if (!navigator.mediaDevices) throw new Error('insecure');
+    await open(back, 'environment');
+    if (me !== run) return;
+    try { localStorage.setItem('dualcam-allowed', '1'); } catch {}
+    // באייפון פתיחת מצלמה שנייה תמיד סוגרת את הראשונה, אז לא מנסים
+    if (!isIOS && recall() !== '0') {
+      let ok = false;
+      try {
+        await open(front, 'user');
+        if (me === run) ok = camId(front) !== camId(back) && await isAlive(back, 700) && await isAlive(front, 400);
+      } catch {}
+      if (me !== run) return;
+      remember(ok ? '1' : '0');
+      dual = ok;
+      if (ok) front.classList.remove('off');
+      else { stop(front); stop(back); await open(back, 'environment'); if (me !== run) return; }
+    }
+    $('shot').disabled = false;
+  } catch (e) { if (me === run) fail(e); }
+}
+function fail(e) {
+  stop(back); stop(front);
+  let t0 = e.name in { NotAllowedError: 1, NotFoundError: 1, NotReadableError: 1 } ? e.name : e.message;
+  if (t0 === 'NotAllowedError') { try { localStorage.removeItem('dualcam-allowed'); } catch {} if (window.self !== window.top) t0 = 'framed'; }
+  const t = { insecure: 'הקובץ נפתח ישירות מהטלפון, ולכן הדפדפן לא מאפשר לבקש גישה למצלמה. צריך לפתוח את האפליקציה מכתובת https.', framed: 'האפליקציה פתוחה בתוך תצוגה מקדימה שחוסמת מצלמה. צריך לפתוח אותה בדפדפן, מכתובת https.', NotAllowedError: 'אין גישה למצלמה. צריך לאשר מצלמה לאתר בהגדרות הדפדפן, ואז לנסות שוב.', NotFoundError: 'לא נמצאה מצלמה במכשיר.', NotReadableError: 'המצלמה תפוסה באפליקציה אחרת. סגור אותה ונסה שוב.' };
+  $('msgText').textContent = t[t0] || 'המצלמה לא נפתחה.';
+  $('msg').hidden = false; $('shot').disabled = true;
+  $('retry').textContent = 'נסה שוב'; $('retry').hidden = t0 === 'insecure' || t0 === 'framed';
+  mode = 'gate';
+}
+// מסך בקשת גישה: מוצג רק אם עוד לא אושרה מצלמה
+function gate() {
+  mode = 'gate';
+  $('msgText').textContent = 'כדי לצלם תמונה וסלפי צריך גישה למצלמה. אחרי הלחיצה הדפדפן יבקש אישור.';
+  $('retry').textContent = 'אישור גישה למצלמה'; $('retry').hidden = false;
+  $('msg').hidden = false; $('shot').disabled = true;
+}
+async function boot() {
+  if (!navigator.mediaDevices) return fail(new Error('insecure'));
+  let p = '';
+  try { p = (await navigator.permissions.query({ name: 'camera' })).state; } catch {}
+  let before = null; try { before = localStorage.getItem('dualcam-allowed'); } catch {}
+  if (p === 'granted' || (p !== 'denied' && before)) startCamera(); else gate();
+}
+
+/* ---------- צילום ---------- */
+function grab(video, canvas, square) {
+  const w = video.videoWidth, h = video.videoHeight, s = Math.min(w, h);
+  canvas.width = square ? s : w; canvas.height = square ? s : h;
+  canvas.getContext('2d').drawImage(video, square ? (w - s) / 2 : 0, square ? (h - s) / 2 : 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+}
+function flash() { const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); }
+
+$('shot').onclick = async () => {
+  if (mode !== 'camera') return;
+  mode = 'busy'; $('shot').disabled = true;
+  const me = run;
+  try {
+    grab(back, mainC, false);
+    if (dual) { grab(front, selfC, true); flash(); }
+    else {
+      const z = $('frozen');
+      z.width = mainC.width; z.height = mainC.height; z.getContext('2d').drawImage(mainC, 0, 0);
+      z.hidden = false; back.hidden = true; flash();
+      stop(back);                       // חייבים לשחרר לפני שפותחים את הקדמית
+      await open(front, 'user');
+      if (me !== run) return;
+      front.classList.remove('off');
+      await sleep(700);                 // זמן לחשיפה להתייצב
+      if (me !== run) return;
+      grab(front, selfC, true); flash();
+    }
+    stop(back); stop(front);
+    startEdit();
+  } catch (e) { if (me === run) fail(e); }
+};
+
+/* ---------- עריכת הסלפי ---------- */
+// x,y: מרכז הסלפי ביחס לתמונה. s: גודל ביחס לצלע הקצרה. a: זווית ברדיאנים
+const st = { x: 0, y: 0, s: .34, a: 0 };
+let W = 0, H = 0, corner = 0, free = 0;   // free: הזווית לפני הצמדה לישר
+const BORDER = .025, RADIUS = .07;
+
+function startEdit() {
+  mode = 'edit';
+  back.hidden = true; $('frozen').hidden = true; front.classList.add('off');
+  $('edit').hidden = false; $('shot').hidden = true;
+  for (const id of ['again', 'save']) $(id).hidden = false;
+  $('share').hidden = !navigator.canShare;
+  const m = Math.min(mainC.width, mainC.height);
+  st.s = .34; st.a = free = 0;
+  st.x = (st.s / 2 + .05) * m / mainC.width; st.y = (st.s / 2 + .05) * m / mainC.height;
+  layout();
+}
+function layout() {
+  if (mode !== 'edit') return;
+  const v = $('view'), k = Math.min(v.clientWidth / mainC.width, v.clientHeight / mainC.height);
+  W = mainC.width * k; H = mainC.height * k;
+  Object.assign($('stage').style, { width: W + 'px', height: H + 'px', left: (v.clientWidth - W) / 2 + 'px', top: (v.clientHeight - H) / 2 + 'px' });
+  pickCorner(); render();
+}
+const px = () => st.s * Math.min(W, H);
+const cornerAt = i => {
+  const r = px() / Math.SQRT2, t = st.a + Math.PI / 4 + i * Math.PI / 2;
+  return [st.x * W + r * Math.cos(t), st.y * H + r * Math.sin(t)];
+};
+// הידית יושבת בפינה הקרובה למרכז התמונה, כדי שלא תברח מהמסך
+function pickCorner() {
+  let best = Infinity;
+  for (let i = 0; i < 4; i++) { const [x, y] = cornerAt(i), d = Math.hypot(x - W / 2, y - H / 2); if (d < best - .5) { best = d; corner = i; } }
+}
+function render() {
+  const p = px();
+  Object.assign(selfC.style, { width: p + 'px', height: p + 'px', border: p * BORDER + 'px solid #fff', borderRadius: p * RADIUS + 'px',
+    transform: `translate(${st.x * W - p / 2}px,${st.y * H - p / 2}px) rotate(${st.a}rad)` });
+  const [x, y] = cornerAt(corner);
+  $('grip').style.left = x + 'px'; $('grip').style.top = y + 'px';
+}
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function setSize(s) { st.s = clamp(s, .12, 1); }
+function setAngle(a) {
+  free = Math.atan2(Math.sin(a), Math.cos(a));
+  st.a = Math.abs(free) < .06 ? 0 : free;
+}
+function move(dx, dy) { st.x = clamp(st.x + dx / W, 0, 1); st.y = clamp(st.y + dy / H, 0, 1); }
+
+const pts = new Map(); let grip = null;
+const local = e => { const r = $('stage').getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+const polar = ([x, y]) => { const dx = x - st.x * W, dy = y - st.y * H; return [Math.hypot(dx, dy) || 1, Math.atan2(dy, dx)]; };
+const edit = $('edit');
+edit.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (pts.size >= 2) return;
+  try { edit.setPointerCapture(e.pointerId); } catch {}
+  const p = local(e);
+  pts.set(e.pointerId, { p, on: e.target === selfC });
+  grip = null;
+  if (pts.size === 1 && $('grip').contains(e.target)) { const [d, t] = polar(p); grip = { d, t, s: st.s, a: st.a }; }
+});
+edit.addEventListener('pointermove', e => {
+  const q = pts.get(e.pointerId); if (!q) return;
+  const old = q.p, now = local(e);
+  if (pts.size === 2) {
+    const o = [...pts].find(([id]) => id !== e.pointerId)[1].p;
+    const v0 = [old[0] - o[0], old[1] - o[1]], v1 = [now[0] - o[0], now[1] - o[1]];
+    setSize(st.s * (Math.hypot(...v1) || 1) / (Math.hypot(...v0) || 1));
+    setAngle(free + Math.atan2(v1[1], v1[0]) - Math.atan2(v0[1], v0[0]));
+    move((now[0] - old[0]) / 2, (now[1] - old[1]) / 2);
+  } else if (grip) {
+    const [d, t] = polar(now);
+    setSize(grip.s * d / grip.d); setAngle(grip.a + t - grip.t);
+  } else if (q.on) move(now[0] - old[0], now[1] - old[1]);
+  q.p = now; render();
+});
+const up = e => {
+  if (!pts.delete(e.pointerId)) return;
+  grip = null; free = st.a;
+  pts.forEach(q => q.on = true);        // אחרי צביטה, האצבע שנשארה ממשיכה לגרור
+  if (!pts.size) { pickCorner(); render(); }
+};
+edit.addEventListener('pointerup', up);
+edit.addEventListener('pointercancel', up);
+new ResizeObserver(layout).observe($('view'));
+
+/* ---------- שמירה ---------- */
+function compose() {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = mainC.width; c.height = mainC.height;
+  g.drawImage(mainC, 0, 0);
+  const p = st.s * Math.min(c.width, c.height), b = p * BORDER, r = p * RADIUS;
+  const box = (d, r) => {
+    const o = p / 2 - d; g.beginPath(); g.moveTo(-o + r, -o);
+    g.arcTo(o, -o, o, o, r); g.arcTo(o, o, -o, o, r); g.arcTo(-o, o, -o, -o, r); g.arcTo(-o, -o, o, -o, r); g.closePath();
+  };
+  g.translate(st.x * c.width, st.y * c.height); g.rotate(st.a);
+  g.imageSmoothingQuality = 'high';
+  g.save(); g.shadowColor = '#0007'; g.shadowBlur = p * .1; g.fillStyle = '#fff'; box(0, r); g.fill(); g.restore();
+  box(b, Math.max(0, r - b)); g.clip();
+  g.drawImage(selfC, -p / 2 + b, -p / 2 + b, p - 2 * b, p - 2 * b);
+  return new Promise((ok, no) => c.toBlob(x => x ? ok(x) : no(new Error('blob')), 'image/jpeg', .93));
+}
+async function makeFile() {
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  return new File([await compose()], `dual_${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.jpg`, { type: 'image/jpeg' });
+}
+let tt; function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('toast').classList.remove('on'), 2200); }
+function download(f) {
+  const a = document.createElement('a'), u = URL.createObjectURL(f);
+  a.href = u; a.download = f.name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 30000); toast('התמונה נשמרה');
+}
+async function out(viaShare) {
+  $('save').disabled = $('share').disabled = true;
+  try {
+    const f = await makeFile();
+    if (viaShare && navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f] });
+    else download(f);
+  } catch (e) { if (e.name !== 'AbortError') toast('לא הצליח. נסה שוב'); }
+  $('save').disabled = $('share').disabled = false;
+}
+$('save').onclick = () => out(isIOS);   // באייפון רק תפריט השיתוף יכול לשמור לגלריה
+$('share').onclick = () => out(true);
+$('again').onclick = startCamera;
+$('retry').onclick = startCamera;
+
+document.addEventListener('visibilitychange', () => {
+  if (mode === 'edit' || mode === 'gate') return;
+  if (document.hidden) { run++; stop(back); stop(front); } else startCamera();
+});
+boot();
+}
+</script>
+</body>
+</html>
