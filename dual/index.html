@@ -20,7 +20,7 @@ button:disabled{opacity:.45}
 #back,#frozen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 #pip{position:absolute;padding:0;overflow:hidden;background:#222;box-shadow:0 2px 14px #0007}
 #pip video,#pip canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
-#pip.off,#swap.off{opacity:0;pointer-events:none}
+#pip.off{opacity:0}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
 #flash.on{animation:f .3s ease-out}
 @keyframes f{from{opacity:.9}to{opacity:0}}
@@ -64,8 +64,7 @@ button:disabled{opacity:.45}
   <div id="view">
     <video id="back" playsinline muted autoplay></video>
     <canvas id="frozen" hidden></canvas>
-    <button id="pip" class="off" aria-label="תצוגת הסלפי"><video id="front" playsinline muted autoplay></video><canvas id="still" hidden></canvas></button>
-    <button class="ctl off" id="swap" aria-label="מעבר בין מצלמת הסלפי למצלמה האחורית"><svg viewBox="0 0 24 24"><path d="M4 9.5a8.5 8.5 0 0 1 15-2M20 14.5a8.5 8.5 0 0 1-15 2M19.5 3v4.8h-4.8M4.5 21v-4.8h4.8"/></svg></button>
+    <div id="pip" class="off"><video id="front" playsinline muted autoplay></video><canvas id="still" hidden></canvas></div>
     <div id="edit" hidden>
       <div id="stage">
         <div id="clip"><canvas id="main"></canvas><canvas id="self" class="item"></canvas></div>
@@ -116,7 +115,7 @@ async function open(video, facing, light) {
   if (me !== run) { s.getTracks().forEach(t => t.stop()); throw new Error('stale'); }
   video.srcObject = s;
   await video.play().catch(() => {});
-  for (let i = 0; i < 80 && !(video.videoWidth && video.readyState >= 2); i++) await sleep(50);
+  for (let i = 0; i < 250 && !(video.videoWidth && video.readyState >= 2); i++) await sleep(16);
   if (!video.videoWidth) { stop(video); throw new Error('no-frames'); }
 }
 // סופר פריימים אמיתיים, כדי לזהות מצלמה שקפאה כשנפתחה השנייה
@@ -172,7 +171,8 @@ async function startCamera() {
       if (me !== run) return;
     }
     showPip(true);
-    $('shot').disabled = false;
+    want = false; $('shot').disabled = false;
+    if (!dual) cycle(me);
   } catch (e) { if (me === run) fail(e); }
 }
 function allowed() { try { localStorage.setItem('dualcam-allowed', '1'); } catch {} }
@@ -180,37 +180,62 @@ function allowed() { try { localStorage.setItem('dualcam-allowed', '1'); } catch
 /* תצוגת הסלפי בזמן התכנון: באותו מקום, גודל, צורה ומסגרת שיהיו בתמונה */
 function showPip(on) {
   $('pip').classList.toggle('off', !on);
-  $('swap').classList.toggle('off', !on || dual);
-  if (!on) return;
-  layoutPip();
-  let seen; try { seen = localStorage.getItem('dualcam-hint'); } catch {}
-  if (!dual && !seen) toast('נגיעה בסלפי מפעילה אותו בשידור חי');
+  if (on) layoutPip();
 }
 function layoutPip() {
   const v = $('view'), src = live === 'back' && back.videoWidth ? [back.videoWidth, back.videoHeight] : [$('frozen').width, $('frozen').height];
   const k = Math.min(v.clientWidth / src[0], v.clientHeight / src[1]), w = src[0] * k, h = src[1] * k, m = Math.min(w, h), p = m * .34;
   const x = (v.clientWidth - w) / 2 + m * .05, y = (v.clientHeight - h) / 2 + m * .05;
   Object.assign($('pip').style, { left: x + 'px', top: y + 'px', width: p + 'px', height: p + 'px', borderRadius: p * SHAPES[look.shape][1] + 'px', border: `${p * FRAMES[look.frame][1]}px solid ${COLORS[look.color][1]}` });
-  $('swap').style.left = x + p + 'px'; $('swap').style.top = y + p + 'px';
 }
 back.addEventListener('resize', () => { if (mode !== 'edit' && !$('pip').classList.contains('off')) layoutPip(); });
 function freezeSelfie() { const c = $('still'); c.width = front.videoWidth; c.height = front.videoHeight; c.getContext('2d').drawImage(front, 0, 0); c.hidden = false; }
 function freezeBack() { grab(back, $('frozen'), false); $('frozen').hidden = false; }
 // מעבירים את השידור החי. המצלמה השנייה נשארת כתמונה קפואה, כך ששתיהן תמיד נראות
-async function goLive(to) {
-  if (to === 'front') { freezeBack(); live = 'front'; stop(back); await open(front, 'user'); $('still').hidden = true; }
-  else { freezeSelfie(); stop(front); await open(back, 'environment'); live = 'back'; $('frozen').hidden = true; }
+async function reopen(video, facing) {
+  const me = run;
+  for (let n = 0; ; n++) {
+    try { return await open(video, facing); }
+    catch (e) { if (me !== run || n >= 3 || e.name === 'NotAllowedError') throw e; stop(video); await sleep(150); }  // המצלמה עוד לא השתחררה
+  }
 }
-$('pip').onclick = $('swap').onclick = async () => {
-  if (mode !== 'camera' || dual || $('shot').disabled) return;
-  const me = run; mode = 'busy'; $('shot').disabled = true;
-  try { localStorage.setItem('dualcam-hint', '1'); } catch {}
+let landed = 0;           // מתי המצלמה החיה הנוכחית התחילה לשדר
+async function goLive(to) {
+  const me = run;
+  if (to === 'front') { freezeBack(); stop(back); await reopen(front, 'user'); }
+  else { freezeSelfie(); stop(front); await reopen(back, 'environment'); }
+  if (me !== run) return;
+  live = to; landed = performance.now();
+  await sleep(120);                     // מדלגים על הפריימים הכהים הראשונים
+  if (me === run) $(to === 'front' ? 'still' : 'frozen').hidden = true;
+}
+/* כשאי אפשר להפעיל שתי מצלמות יחד: החלפה אוטומטית עם דגימות סלפי קצרות */
+const DWELL = { back: 1000, front: 250 };
+let want = false, wake = () => {};
+const other = () => live === 'back' ? 'front' : 'back';
+async function cycle(me) {
   try {
-    await goLive(live === 'back' ? 'front' : 'back');
-    if (me !== run) return;
-    mode = 'camera'; $('shot').disabled = false;
+    while (me === run && mode === 'camera') {
+      if (!want) await new Promise(ok => { wake = ok; setTimeout(ok, DWELL[live]); });
+      if (me !== run || mode !== 'camera') return;
+      if (want) return await shootBoth(me);
+      await goLive(other());
+    }
   } catch (e) { if (me === run) fail(e); }
-};
+}
+// מצלמים קודם את המצלמה החיה, עוברים, ומצלמים את השנייה
+async function shootBoth(me) {
+  mode = 'busy';
+  for (let n = 0; n < 2; n++) {
+    if (n) await goLive(other());
+    await sleep(Math.max(0, landed + 550 - performance.now()));   // זמן לחשיפה להתייצב
+    if (me !== run) return;
+    live === 'back' ? grab(back, mainC, false) : grab(front, selfC, true);
+    flash();
+  }
+  stop(back); stop(front);
+  startEdit();
+}
 function fail(e) {
   stop(back); stop(front); showPip(false);
   let t0 = e.name in { NotAllowedError: 1, NotFoundError: 1, NotReadableError: 1 } ? e.name : e.message;
@@ -244,25 +269,13 @@ function grab(video, canvas, square) {
 }
 function flash() { const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); }
 
-$('shot').onclick = async () => {
-  if (mode !== 'camera') return;
-  mode = 'busy'; $('shot').disabled = true;
-  const me = run;
-  try {
-    if (dual) { grab(back, mainC, false); grab(front, selfC, true); flash(); }
-    else {
-      // מצלמים קודם את המצלמה החיה, עוברים, ונותנים לחשיפה להתייצב לפני השנייה
-      const shoot = () => { live === 'back' ? grab(back, mainC, false) : grab(front, selfC, true); flash(); };
-      shoot();
-      await goLive(live === 'back' ? 'front' : 'back');
-      if (me !== run) return;
-      await sleep(700);
-      if (me !== run) return;
-      shoot();
-    }
-    stop(back); stop(front);
-    startEdit();
-  } catch (e) { if (me === run) fail(e); }
+$('shot').onclick = () => {
+  if (mode !== 'camera' || want) return;
+  $('shot').disabled = true;
+  if (!dual) { want = true; wake(); return; }
+  grab(back, mainC, false); grab(front, selfC, true); flash();
+  stop(back); stop(front);
+  startEdit();
 };
 
 /* ---------- עריכה: סלפי ואימוג'ים ---------- */
