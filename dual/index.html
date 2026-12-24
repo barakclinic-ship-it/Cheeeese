@@ -18,8 +18,9 @@ button:disabled{opacity:.45}
 #app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 #view{position:relative;flex:1;min-height:0;direction:ltr}
 #back,#frozen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
-#front{position:absolute;left:16px;top:16px;width:30%;max-width:180px;aspect-ratio:1;object-fit:cover;transform:scaleX(-1);border:3px solid #fff;border-radius:12px;background:#222}
-#front.off{opacity:0;pointer-events:none}
+#pip{position:absolute;padding:0;overflow:hidden;background:#222;box-shadow:0 2px 14px #0007}
+#pip video,#pip canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#pip.off,#swap.off{opacity:0;pointer-events:none}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
 #flash.on{animation:f .3s ease-out}
 @keyframes f{from{opacity:.9}to{opacity:0}}
@@ -63,7 +64,8 @@ button:disabled{opacity:.45}
   <div id="view">
     <video id="back" playsinline muted autoplay></video>
     <canvas id="frozen" hidden></canvas>
-    <video id="front" class="off" playsinline muted autoplay></video>
+    <button id="pip" class="off" aria-label="תצוגת הסלפי"><video id="front" playsinline muted autoplay></video><canvas id="still" hidden></canvas></button>
+    <button class="ctl off" id="swap" aria-label="מעבר בין מצלמת הסלפי למצלמה האחורית"><svg viewBox="0 0 24 24"><path d="M4 9.5a8.5 8.5 0 0 1 15-2M20 14.5a8.5 8.5 0 0 1-15 2M19.5 3v4.8h-4.8M4.5 21v-4.8h4.8"/></svg></button>
     <div id="edit" hidden>
       <div id="stage">
         <div id="clip"><canvas id="main"></canvas><canvas id="self" class="item"></canvas></div>
@@ -98,7 +100,8 @@ const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform 
 let mode = 'camera';      // camera | busy | edit
 let dual = false;         // האם שתי המצלמות פתוחות יחד
 let run = 0;              // מבטל פתיחות ישנות
-const DUAL_KEY = 'dualcam-support';
+let live = 'back';       // כששתי מצלמות לא עובדות יחד: איזו מהן חיה עכשיו
+const DUAL_KEY = 'dualcam-support2';
 const recall = () => { try { return localStorage.getItem(DUAL_KEY); } catch { return null; } };
 const remember = v => { try { localStorage.setItem(DUAL_KEY, v); } catch {} };
 
@@ -106,10 +109,11 @@ function stop(video) {
   if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
   video.srcObject = null;
 }
-async function open(video, facing) {
-  const size = facing === 'user' ? { width: { ideal: 1280 }, height: { ideal: 960 } }
-                                 : { width: { ideal: 2560 }, height: { ideal: 1440 } };
+async function open(video, facing, light) {
+  const me = run, dim = (w, h) => ({ width: { ideal: w }, height: { ideal: h } });
+  const size = facing === 'user' ? (light ? dim(640, 480) : dim(1280, 960)) : (light ? dim(1920, 1080) : dim(2560, 1440));
   const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, ...size } });
+  if (me !== run) { s.getTracks().forEach(t => t.stop()); throw new Error('stale'); }
   video.srcObject = s;
   await video.play().catch(() => {});
   for (let i = 0; i < 80 && !(video.videoWidth && video.readyState >= 2); i++) await sleep(50);
@@ -133,33 +137,82 @@ async function startCamera() {
   mode = 'camera'; dual = false;
   closeTray(); $('restore').hidden = true;
   $('msg').hidden = true; $('edit').hidden = true; $('frozen').hidden = true;
-  back.hidden = false; front.classList.add('off');
+  back.hidden = false; $('still').hidden = true; showPip(false); live = 'back';
   for (const id of ['again', 'share', 'save']) $(id).hidden = true;
   $('shot').hidden = false; $('shot').disabled = true;
   stop(back); stop(front);
   try {
     if (!navigator.mediaDevices) throw new Error('insecure');
-    await open(back, 'environment');
-    if (me !== run) return;
-    try { localStorage.setItem('dualcam-allowed', '1'); } catch {}
     // באייפון פתיחת מצלמה שנייה תמיד סוגרת את הראשונה, אז לא מנסים
-    if (!isIOS && recall() !== '0') {
-      let ok = false;
+    const known = isIOS ? '0' : recall();
+    // '2' = שתיהן יחד באיכות מלאה, '1' = יחד ברזולוציה נמוכה יותר, '0' = לא נתמך
+    for (const level of known === null ? ['2', '1'] : known === '0' ? [] : [known]) {
+      stop(front); stop(back);
+      await open(back, 'environment', level === '1');
+      if (me !== run) return;
+      allowed();
       try {
-        await open(front, 'user');
-        if (me === run) ok = camId(front) !== camId(back) && await isAlive(back, 700) && await isAlive(front, 400);
+        await open(front, 'user', level === '1');
+        if (me === run) dual = camId(front) !== camId(back) && await isAlive(back, 700) && await isAlive(front, 400);
       } catch {}
       if (me !== run) return;
-      remember(ok ? '1' : '0');
-      dual = ok;
-      if (ok) front.classList.remove('off');
-      else { stop(front); stop(back); await open(back, 'environment'); if (me !== run) return; }
+      if (dual) { remember(level); break; }
     }
+    if (!dual) {
+      if (!isIOS) remember('0');
+      // מצלמה אחת בכל רגע: לוקחים מבט סלפי ראשון ואז עוברים לאחורית
+      stop(back); stop(front);
+      try {
+        await open(front, 'user'); if (me !== run) return;
+        allowed(); await sleep(350); if (me !== run) return;
+        freezeSelfie();
+      } catch (e) { if (me !== run) return; if (e.name === 'NotAllowedError') throw e; }
+      stop(front);
+      await open(back, 'environment');
+      if (me !== run) return;
+    }
+    showPip(true);
     $('shot').disabled = false;
   } catch (e) { if (me === run) fail(e); }
 }
+function allowed() { try { localStorage.setItem('dualcam-allowed', '1'); } catch {} }
+
+/* תצוגת הסלפי בזמן התכנון: באותו מקום, גודל, צורה ומסגרת שיהיו בתמונה */
+function showPip(on) {
+  $('pip').classList.toggle('off', !on);
+  $('swap').classList.toggle('off', !on || dual);
+  if (!on) return;
+  layoutPip();
+  let seen; try { seen = localStorage.getItem('dualcam-hint'); } catch {}
+  if (!dual && !seen) toast('נגיעה בסלפי מפעילה אותו בשידור חי');
+}
+function layoutPip() {
+  const v = $('view'), src = live === 'back' && back.videoWidth ? [back.videoWidth, back.videoHeight] : [$('frozen').width, $('frozen').height];
+  const k = Math.min(v.clientWidth / src[0], v.clientHeight / src[1]), w = src[0] * k, h = src[1] * k, m = Math.min(w, h), p = m * .34;
+  const x = (v.clientWidth - w) / 2 + m * .05, y = (v.clientHeight - h) / 2 + m * .05;
+  Object.assign($('pip').style, { left: x + 'px', top: y + 'px', width: p + 'px', height: p + 'px', borderRadius: p * SHAPES[look.shape][1] + 'px', border: `${p * FRAMES[look.frame][1]}px solid ${COLORS[look.color][1]}` });
+  $('swap').style.left = x + p + 'px'; $('swap').style.top = y + p + 'px';
+}
+back.addEventListener('resize', () => { if (mode !== 'edit' && !$('pip').classList.contains('off')) layoutPip(); });
+function freezeSelfie() { const c = $('still'); c.width = front.videoWidth; c.height = front.videoHeight; c.getContext('2d').drawImage(front, 0, 0); c.hidden = false; }
+function freezeBack() { grab(back, $('frozen'), false); $('frozen').hidden = false; }
+// מעבירים את השידור החי. המצלמה השנייה נשארת כתמונה קפואה, כך ששתיהן תמיד נראות
+async function goLive(to) {
+  if (to === 'front') { freezeBack(); live = 'front'; stop(back); await open(front, 'user'); $('still').hidden = true; }
+  else { freezeSelfie(); stop(front); await open(back, 'environment'); live = 'back'; $('frozen').hidden = true; }
+}
+$('pip').onclick = $('swap').onclick = async () => {
+  if (mode !== 'camera' || dual || $('shot').disabled) return;
+  const me = run; mode = 'busy'; $('shot').disabled = true;
+  try { localStorage.setItem('dualcam-hint', '1'); } catch {}
+  try {
+    await goLive(live === 'back' ? 'front' : 'back');
+    if (me !== run) return;
+    mode = 'camera'; $('shot').disabled = false;
+  } catch (e) { if (me === run) fail(e); }
+};
 function fail(e) {
-  stop(back); stop(front);
+  stop(back); stop(front); showPip(false);
   let t0 = e.name in { NotAllowedError: 1, NotFoundError: 1, NotReadableError: 1 } ? e.name : e.message;
   if (t0 === 'NotAllowedError') { try { localStorage.removeItem('dualcam-allowed'); } catch {} if (window.self !== window.top) t0 = 'framed'; }
   const t = { insecure: 'הקובץ נפתח ישירות מהטלפון, ולכן הדפדפן לא מאפשר לבקש גישה למצלמה. צריך לפתוח את האפליקציה מכתובת https.', framed: 'האפליקציה פתוחה בתוך תצוגה מקדימה שחוסמת מצלמה. צריך לפתוח אותה בדפדפן, מכתובת https.', NotAllowedError: 'אין גישה למצלמה. צריך לאשר מצלמה לאתר בהגדרות הדפדפן, ואז לנסות שוב.', NotFoundError: 'לא נמצאה מצלמה במכשיר.', NotReadableError: 'המצלמה תפוסה באפליקציה אחרת. סגור אותה ונסה שוב.' };
@@ -196,19 +249,16 @@ $('shot').onclick = async () => {
   mode = 'busy'; $('shot').disabled = true;
   const me = run;
   try {
-    grab(back, mainC, false);
-    if (dual) { grab(front, selfC, true); flash(); }
+    if (dual) { grab(back, mainC, false); grab(front, selfC, true); flash(); }
     else {
-      const z = $('frozen');
-      z.width = mainC.width; z.height = mainC.height; z.getContext('2d').drawImage(mainC, 0, 0);
-      z.hidden = false; back.hidden = true; flash();
-      stop(back);                       // חייבים לשחרר לפני שפותחים את הקדמית
-      await open(front, 'user');
+      // מצלמים קודם את המצלמה החיה, עוברים, ונותנים לחשיפה להתייצב לפני השנייה
+      const shoot = () => { live === 'back' ? grab(back, mainC, false) : grab(front, selfC, true); flash(); };
+      shoot();
+      await goLive(live === 'back' ? 'front' : 'back');
       if (me !== run) return;
-      front.classList.remove('off');
-      await sleep(700);                 // זמן לחשיפה להתייצב
+      await sleep(700);
       if (me !== run) return;
-      grab(front, selfC, true); flash();
+      shoot();
     }
     stop(back); stop(front);
     startEdit();
@@ -240,7 +290,7 @@ function setLook(k, v) {
 
 function startEdit() {
   mode = 'edit';
-  back.hidden = true; $('frozen').hidden = true; front.classList.add('off');
+  back.hidden = true; $('frozen').hidden = true; showPip(false);
   edit.hidden = false; $('shot').hidden = true;
   for (const id of ['again', 'save']) $(id).hidden = false;
   $('share').hidden = !navigator.canShare;
@@ -398,7 +448,7 @@ edit.addEventListener('wheel', e => {
   else active.s = clamp(active.s * Math.exp(-d * .001), active.min, 1);
   render();
 }, { passive: false });
-new ResizeObserver(layout).observe($('view'));
+new ResizeObserver(() => { layout(); if (mode !== 'edit' && !$('pip').classList.contains('off')) layoutPip(); }).observe($('view'));
 
 /* ---------- שמירה ---------- */
 function compose() {
